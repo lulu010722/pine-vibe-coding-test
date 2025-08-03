@@ -4,6 +4,7 @@ Entrypoint for streamlit, see https://docs.streamlit.io/
 
 import asyncio
 import base64
+import json
 import os
 import subprocess
 import traceback
@@ -97,6 +98,8 @@ WARNING_TEXT = "⚠️ Security Alert: Never provide access to sensitive account
 INTERRUPT_TEXT = "(user stopped or interrupted and wrote the following)"
 INTERRUPT_TOOL_ERROR = "human stopped or interrupted tool execution"
 
+CHAT_HISTORY_FILE = "./chat_history.json"
+
 
 class Sender(StrEnum):
     USER = "user"
@@ -105,8 +108,15 @@ class Sender(StrEnum):
 
 
 def setup_state():
+    if not os.path.exists(CHAT_HISTORY_FILE):
+        # Initialize chat history file if it doesn't exist
+        with open(CHAT_HISTORY_FILE, "w") as f:
+            json.dump([], f)
+    if "open_firefox" not in st.session_state:
+        st.session_state.open_firefox = False
     if "messages" not in st.session_state:
-        st.session_state.messages = []
+        with open(CHAT_HISTORY_FILE) as f:
+            st.session_state.messages = json.load(f)
     if "api_key" not in st.session_state:
         # Try to load API key from file first, then environment
         st.session_state.api_key = load_from_storage("api_key") or os.getenv(
@@ -265,6 +275,21 @@ async def main():
         "Type a message to send to Claude to control the computer..."
     )
 
+    if not st.session_state.open_firefox and not st.session_state.messages:
+        # 自动注入打开firefox的命令
+        injected_msg = "open the firefox browser and navigate to https://www.google.com"
+        st.session_state.open_firefox = True
+
+        st.session_state.messages.append(
+            {
+                "role": Sender.USER,
+                "content": [
+                    *maybe_add_interruption_blocks(),
+                    BetaTextBlockParam(type="text", text=injected_msg),
+                ],
+            }
+        )
+
     with chat:
         # render past chats
         for message in st.session_state.messages:
@@ -276,7 +301,8 @@ async def main():
                     # so we store the tool use responses
                     if isinstance(block, dict) and block["type"] == "tool_result":
                         _render_message(
-                            Sender.TOOL, st.session_state.tools[block["tool_use_id"]]
+                            Sender.TOOL,
+                            st.session_state.tools.get(block["tool_use_id"]),
                         )
                     else:
                         _render_message(
@@ -299,6 +325,8 @@ async def main():
                     ],
                 }
             )
+            with open(CHAT_HISTORY_FILE, "w") as f:
+                json.dump(st.session_state.messages, f)
             _render_message(Sender.USER, new_message)
 
         try:
@@ -335,6 +363,8 @@ async def main():
                 else None,
                 token_efficient_tools_beta=st.session_state.token_efficient_tools_beta,
             )
+            with open(CHAT_HISTORY_FILE, "w") as f:
+                json.dump(st.session_state.messages, f)
 
 
 def maybe_add_interruption_blocks():
